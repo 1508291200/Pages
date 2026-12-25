@@ -1,0 +1,6 @@
+# 摇摇风丘 · 音频来源
+
+所有文件均使用现成 Ogg 录音，未重新编曲或合成。音量在运行时调整。
+
+- `prelude.ogg`：J. S. Bach《平均律键盘曲集》第一卷 C 大调前奏曲 BWV 846，Kimiko Ishizaka 演奏，Anne-Marie Sylvestre 制作。[Open Well-Tempered Clavier 项目](https://archive.org/details/OpenWell-TemperedClavier_Book_I)（CC0 1.0）；[录音来源](https://archive.org/details/bach-well-tempered-clavier-book-1)（Public Domain Mark 1.0），首轨 Ogg。
+- `menu.ogg`、`star.ogg`、`unlock.ogg`、`fall.ogg`：Kenney [Interface Sounds](https://kenney.nl/assets/interface-sounds)，分别对应 pluck_002、glass_004、confirmation_002、drop_004，均为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。
