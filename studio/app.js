@@ -1,6 +1,6 @@
 import {Git,Demo,BOARD,BANK,initial,json,writable,credentials,parseBank} from './store.js?v=2';
 import {saved,seal,persist,unlock,forget} from './vault.js';
-import {assistantPanel,openAction} from './assistant.js?v=3';
+import {assistantPanel,openAction} from './assistant.js?v=4';
 import {diffLines} from './markdown.js';
 import {panels,jpeg} from './panels.js';
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');

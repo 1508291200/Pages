@@ -1,5 +1,5 @@
 import {encode} from './store.js?v=2';
-import {desktopPanel,lockDesk,summary} from './desk.js?v=3';
+import {desktopPanel,lockDesk,summary} from './desk.js?v=4';
 
 // An immutable request ID keeps retries idempotent. Only the desktop responder
 // updates a request. Decisions always use the board's own optimistic lock.
@@ -60,11 +60,6 @@ function thread(s){
 }
 let current;
 function status(s,text){s.el.querySelector('#xhStatus').textContent=text}
-function poll(s){
-  clearTimeout(s.timer);
-  if(s!==current||s.el.hidden||document.hidden||s.errors>=3)return;
-  s.timer=setTimeout(()=>refresh(s),s.rows.some(x=>!x.result)?10000:60000);
-}
 async function load(s,file){
   const id=file.name.slice(0,-5),cached=s.rows.find(x=>x.id===id&&x.sha===file.sha);
   if(cached)return cached;
@@ -77,6 +72,7 @@ async function load(s,file){
 async function refresh(s){
   if(s!==current||s.reading||s.sending||!s.enabled)return;
   s.reading=true;const rev=s.revision;
+  const button=s.el.querySelector('#xhRefresh');button.disabled=true;status(s,'正在收取回复…');
   try{
     let files;
     try{files=await s.ctx.api.api(pathOf(s)+'?ref=develop')}
@@ -87,10 +83,10 @@ async function refresh(s){
     if(s!==current||rev!==s.revision||s.sending)return;
     // Keep just-sent messages until the directory listing catches up.
     for(const item of s.rows)if(item.local&&!rows.some(x=>x.id===item.id))rows.push(item);
-    s.rows=rows;s.errors=0;thread(s);
-    status(s,rows.some(x=>!x.result)?'正在等回复 · 电脑离线时消息会保留':'最近的项目对话 · 已同步');
-  }catch(e){if(s===current&&rev===s.revision){s.errors++;status(s,e.message+(s.errors>=3?' 自动刷新已暂停，请点刷新。':''))}}
-  finally{s.reading=false;poll(s)}
+    s.rows=rows;thread(s);s.preview();
+    status(s,rows.some(x=>!x.result)?'仍有消息排队，稍后点「收取回复」即可。':'上次收取：'+new Date().toLocaleTimeString()+' · 手动更新');
+  }catch(e){if(s===current&&rev===s.revision)status(s,e.message+' 请手动重试。')}
+  finally{s.reading=false;button.disabled=false}
 }
 function payload(s){
   const text=s.el.querySelector('#xhText').value.trim();
@@ -112,7 +108,7 @@ async function send(s){
   const signature=JSON.stringify(data);
   if(s.last?.signature!==signature)s.last={signature,id:uuid(),at:new Date().toISOString()};
   const {id,at}=s.last, r={schema:1,id,at,project:s.ctx.project.id,...data};
-  s.sending=true;s.revision++;clearTimeout(s.timer);
+  s.sending=true;s.revision++;
   const input=s.el.querySelector('#xhText'),button=s.el.querySelector('#xhSend');
   input.disabled=button.disabled=true;status(s,'正在提交到项目队列…');
   try{
@@ -132,29 +128,30 @@ async function send(s){
       if(row.text!==r.text||row.at!==r.at)throw Error('消息冲突，请刷新再试。');
     }
     if(s!==current)return;
-    s.last=null;s.rows=[...s.rows.filter(x=>x.id!==id),row].slice(-12);input.value='';s.scroll=true;s.errors=0;s.round=false;
-    thread(s);status(s,'已提交 · 电脑端虾滑启动后会处理');
+    s.last=null;s.rows=[...s.rows.filter(x=>x.id!==id),row].slice(-12);input.value='';s.scroll=true;s.round=false;
+    thread(s);status(s,'已提交。稍后点「收取回复」，无需重复发送。');
   }catch(e){status(s,'未确认发送：'+e.message+' 可刷新核对或重试。')}
-  finally{s.sending=false;input.disabled=button.disabled=false;poll(s)}
+  finally{s.sending=false;input.disabled=button.disabled=false}
 }
 function create(ctx){
   const el=document.createElement('section');el.id='xhSide';el.hidden=true;el.setAttribute('aria-label','虾滑项目对话');
   const enabled=!ctx.api.demo&&ctx.api.repo.toLowerCase()===supported;
-  const s={ctx,el,enabled,rows:[],errors:0,revision:0,scroll:true};
-  el.innerHTML=`<div class="xh-top"><div><b>虾滑</b><small>${esc(ctx.project.name)} · 项目对话</small></div><button class="plain" id="xhRefresh">刷新</button><button class="plain" id="xhClose" aria-label="收起虾滑">关闭</button></div>
+  const s={ctx,el,enabled,rows:[],revision:0,scroll:true};
+  el.innerHTML=`<div class="xh-top"><div><b>虾滑</b><small>${esc(ctx.project.name)} · 项目对话</small></div><button class="plain" id="xhRefresh">收取回复</button><button class="plain" id="xhClose" aria-label="收起虾滑">关闭</button></div>
     <div class="xh-tabs"><button id="xhTalk">项目问答</button><button id="xhDesk">电脑会话与开发</button></div>
     <div id="xhMessages"></div><div class="xh-bottom"><div id="xhStatus" role="status"></div>
     <small>对话保存到项目 Git 历史，仓库成员可见。电脑端虾滑使用默认模型处理，请勿发送凭据。</small>
     <details id="xhInfo"><summary>查看随消息发送的资料</summary><pre id="xhPreview"></pre></details>
-    <div class="xh-options"><label><input id="xhContext" type="checkbox" checked>当前资料</label><label><input id="xhHistory" type="checkbox" checked>近 3 轮</label></div>
+    <div class="xh-options"><label><input id="xhContext" type="checkbox" checked>当前资料</label><label><input id="xhHistory" type="checkbox" checked>已加载的近 3 轮</label></div>
     <textarea id="xhText" rows="3" maxlength="2400" placeholder="讨论设计或描述你想出的题…" aria-label="向虾滑提问"></textarea>
     <div class="row split"><select id="xhMode" aria-label="对话类型"><option value="chat">讨论与分析</option><option value="question">拟一道评审题</option><option value="round">生成下一轮</option></select><button id="xhSend" class="primary">发送给虾滑</button></div></div>`;
   document.body.append(el);s.desk=desktopPanel(s,uuid);thread(s);
+  status(s,'点「收取回复」加载历史对话和新回复。');
   if(!enabled){status(s,ctx.api.demo?'示例不发送消息。请先连接正式项目。':'此仓库未配对电脑端虾滑。');el.querySelectorAll('#xhSend,#xhText,#xhRefresh').forEach(x=>x.disabled=true)}
-  el.querySelector('#xhClose').onclick=()=>{el.hidden=true;s.desk.hide();clearTimeout(s.timer);document.querySelector('#xhOpen')?.focus()};
-  el.querySelector('#xhTalk').onclick=()=>{s.desk.hide();refresh(s)};
+  el.querySelector('#xhClose').onclick=()=>{el.hidden=true;s.desk.hide();document.querySelector('#xhOpen')?.focus()};
+  el.querySelector('#xhTalk').onclick=()=>s.desk.hide();
   el.querySelector('#xhDesk').onclick=()=>{s.desk.show()};
-  el.querySelector('#xhRefresh').onclick=()=>{s.errors=0;refresh(s)};
+  el.querySelector('#xhRefresh').onclick=()=>refresh(s);
   el.querySelector('#xhSend').onclick=()=>send(s);
   el.querySelector('#xhText').onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.isComposing)send(s)};
   el.querySelector('#xhMessages').onclick=async e=>{
@@ -188,21 +185,20 @@ function create(ctx){
 export function assistantPanel(ctx){
   if(!ctx)lockDesk();
   if(current&&(!ctx||current.ctx.api!==ctx.api||current.ctx.project.id!==ctx.project.id)){
-    clearTimeout(current.timer);current.desk.dispose();current.el.remove();current=null;
+    current.desk.dispose();current.el.remove();current=null;
   }
   if(!ctx)return;
   const s=current??=create(ctx);s.ctx=ctx;
   const tools=document.querySelector('.desk .tools');if(!tools)return;
   const open=document.createElement('button');open.id='xhOpen';open.textContent='虾滑';open.title='向虾滑提问';tools.prepend(open);
-  open.onclick=()=>{s.el.hidden=false;s.scroll=true;s.errors=0;s.preview();thread(s);refresh(s)};
+  open.onclick=()=>{s.el.hidden=false;s.scroll=true;s.preview();thread(s)};
   if(!s.el.hidden){s.preview();thread(s);s.desk.reset()}
 }
 export function openAction(action){
   const s=current;if(!s?.enabled)return;
-  s.el.hidden=false;s.errors=0;s.scroll=true;
+  s.el.hidden=false;s.scroll=true;
   if(action==='task'){s.desk.show();s.desk.compose();return}
-  s.desk.hide();s.round=true;s.el.querySelector('#xhMode').value='round';s.preview();thread(s);refresh(s);
+  s.desk.hide();s.round=true;s.el.querySelector('#xhMode').value='round';s.preview();thread(s);
   status(s,prepared(s.ctx)?'可直接确认上方题单，或另请虾滑拟题。':'点击「请虾滑拟题」提交已确认决策。');
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&current&&!current.el.hidden&&current.errors<3)refresh(current)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]')&&current&&!current.el.hidden)current.el.querySelector('#xhClose').click()});

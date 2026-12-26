@@ -53,8 +53,8 @@ export function desktopPanel(s,uuid){
     <label>开发需求<textarea id="taskPrompt" rows="5" maxlength="2400" placeholder="说明要改什么、验收条件和不能改动的部分。"></textarea></label>
     <label class="taskNotes"><input type="checkbox" checked id="taskNotes">附带已确认评审摘要</label><details><summary>预览发送内容</summary><pre id="taskSummary"></pre></details>
     <button class="primary wide" data-desk="send">提交到电脑待确认</button></div></section>
-    <p id="deskStatus" role="status"></p><div id="deskRetry" hidden>${button('check','继续等回执')}</div><div id="deskContent"></div>`;
-  let busy=false,timer,seq=0,last,selected,offset=0,visibleCount=0,sessionTitle='';
+    <p id="deskStatus" role="status"></p><div id="deskRetry" hidden>${button('check','查收回执')}</div><div id="deskContent"></div>`;
+  let busy=false,seq=0,last,selected,offset=0,visibleCount=0,sessionTitle='';
   const status=text=>$('#deskStatus').textContent=text;
   function build(){
     const need=$('#taskPrompt').value.trim(),notes=$('#taskNotes').checked?summary(s.ctx,4100):'';
@@ -70,21 +70,19 @@ export function desktopPanel(s,uuid){
     el.hidden=false;s.el.classList.add('desk-open');reset();
     if(!s.enabled){$('#deskUnlock').hidden=true;$('#deskActions').hidden=true;status('请连接已配对的正式仓库。')}
   }
-  function hide(){el.hidden=true;s.el.classList.remove('desk-open');clearTimeout(timer);if(last&&busy)$('#deskRetry').hidden=false;seq++;busy=false;$('#deskCode').value=''}
-  function clear(){clearTimeout(timer);seq++;busy=false;pair=null;last=selected=null;$('#deskContent').replaceChildren();$('#taskPrompt').value='';$('#deskCode').value='';$('#deskRetry').hidden=true;status('');reset()}
+  function hide(){el.hidden=true;s.el.classList.remove('desk-open');if(last&&busy)pending();seq++;busy=false;$('#deskCode').value=''}
+  function clear(){seq++;busy=false;pair=null;last=selected=null;$('#deskContent').replaceChildren();$('#taskPrompt').value='';$('#deskCode').value='';$('#deskRetry').hidden=true;status('');reset()}
   function compose(){if(busy)return;$('#taskComposer').hidden=false;$('#deskContent').replaceChildren();reset();status('')}
   function fail(e){busy=false;status(e.message||'请求失败，请重试。');$('#deskRetry').hidden=!last}
-  async function check(n,attempt=0){
+  function pending(){busy=false;status('回执暂未收到。稍后点「查收回执」，不会重新提交。');$('#deskRetry').hidden=false}
+  async function check(n){
     if(n!==seq||!last||!pair||!el.isConnected)return;
     busy=true;$('#deskRetry').hidden=true;
     try{
       const {path,aad,request}=last,obj=await s.ctx.api.api(path+'?ref=develop');
       if(n!==seq)return;
       const r=JSON.parse(new TextDecoder().decode(bytes(obj.content)));
-      if(!r.result){
-        if(attempt>=23){busy=false;status('仍在排队。请确认电脑端虾滑已打开并更新插件。');$('#deskRetry').hidden=false;return}
-        status('已排队，正在等待电脑端虾滑。关闭电脑时不会执行。');timer=setTimeout(()=>check(n,attempt+1),5500);return;
-      }
+      if(!r.result)return pending();
       if(!r.result.packet){last=null;throw Error('设备未配对或配对码失效，请锁定并重新输入。')}
       const data=await unseal(pair,aad,r.result.packet);if(n!==seq)return;
       last=null;if(data.error)throw Error(data.error);
@@ -94,7 +92,7 @@ export function desktopPanel(s,uuid){
       $('#taskComposer').hidden=true;busy=false;offset=request.offset||0;visibleCount=data.items?.length||0;
       el.lastRequest=request;status('已收到本机回执 · '+new Date().toLocaleTimeString());
     }catch(e){if(n===seq){
-      if(e.status===404&&attempt<2){timer=setTimeout(()=>check(n,attempt+1),3000);return}
+      if(e.status===404)return pending();
       fail(e);
     }}
   }
@@ -135,5 +133,5 @@ export function desktopPanel(s,uuid){
     else if(desk==='bind'){selected=value;compose()}
     else if(desk==='more'||desk==='first')await call({...el.lastRequest,offset:desk==='first'?0:offset+visibleCount});
   };
-  return {show,hide,compose,reset,dispose:()=>{clearTimeout(timer);seq++;$('#deskCode').value=''}};
+  return {show,hide,compose,reset,dispose:()=>{seq++;$('#deskCode').value=''}};
 }
