@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#111519">
+  <meta name="robots" content="noindex,nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://raw.githubusercontent.com https://api.github.com; frame-src https://*.trycloudflare.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>叠稿 · 试玩台</title>
+  <style>
+    :root {color-scheme:dark;font:15px/1.75 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:#111519;color:#f1f5ea}
+    body {margin:0;overflow:hidden}
+    iframe,main {position:fixed;inset:0;border:none;width:100%;height:100%;height:100dvh}
+    main {z-index:1;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 20%,#20332c,transparent 65%),#111519}
+    [hidden] {display:none}
+    section {width:min(84vw,340px);text-align:center}
+    header {display:flex;justify-content:center;align-items:center;gap:10px;font-size:22px;font-weight:700;letter-spacing:.1em}
+    h1 {margin:30px 0 7px;font-size:20px}
+    p {margin:0;color:#b6c2bc}
+    button {margin-top:24px;min-height:44px;padding:0 30px;color:#1d2a11;background:#ccf36c;border:none;font:inherit;font-weight:650;border-radius:10px;cursor:pointer}
+    main[aria-busy=true] svg {animation:pulse 1.6s ease-in-out infinite}
+    @keyframes pulse {50% {opacity:.6;transform:translateY(-4px)}}
+    @media(prefers-reduced-motion:reduce) {main[aria-busy=true] svg {animation:none}}
+  </style>
+</head>
+<body>
+  <main aria-busy="true">
+    <section>
+      <header>
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="#ccf36c" aria-hidden="true">
+          <path d="M2 11 18 2l16 9-16 9z"/>
+          <path d="m2 18 4-2.4 12 6.8 12-6.8 4 2.4-16 9z" opacity=".72"/>
+          <path d="m2 25 4-2.4 12 6.8 12-6.8 4 2.4-16 9z" opacity=".46"/>
+        </svg>
+        叠稿
+      </header>
+      <div role="status"><h1>正在连接试玩台</h1><p>请保持电脑在线。</p></div>
+      <button hidden>重新连接</button>
+    </section>
+  </main>
+  <iframe title="叠稿试玩台" referrerpolicy="no-referrer" allow="clipboard-write; fullscreen"></iframe>
+  <script type="module">
+    const panel = document.querySelector('main')
+    const frame = document.querySelector('iframe')
+    const button = document.querySelector('button')
+    const raw = 'https://raw.githubusercontent.com/1508291200/Pages/diegao-link/route.json?ts='
+    const api = 'https://api.github.com/repos/1508291200/Pages/contents/route.json?ref=diegao-link&ts='
+    const decode = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0))
+    const decodeJSON = bytes => JSON.parse(new TextDecoder().decode(bytes))
+    const fragment = location.hash.slice(1)
+    let serial = 0, timer, target, connected = false, everReady = false
+
+    function show(title, text, pending = false) {
+      panel.hidden = false
+      panel.setAttribute('aria-busy',String(pending))
+      panel.querySelector('h1').textContent = title
+      panel.querySelector('p').textContent = text
+      button.hidden = pending
+    }
+    function invalid() {
+      show('请使用完整的收藏链接','从电脑试玩台的「手机连接」复制完整网址，连同 # 后的内容一起收藏。')
+      button.hidden = true
+    }
+    async function lookup(fallback) {
+      const controller = new AbortController()
+      const limit = setTimeout(() => controller.abort(),fallback ? 7000 : 4500)
+      try {
+        const response = await fetch((fallback ? api : raw) + Date.now(), {
+          cache:'no-store', credentials:'omit', signal:controller.signal,
+          headers:fallback ? { Accept:'application/vnd.github.raw+json' } : {}
+        })
+        if (!response.ok) throw Error()
+        const json = await response.json()
+        const record = json.encoding === 'base64' ? decodeJSON(decode(json.content)) : json
+        if (record.v !== 1 || typeof record.iv !== 'string' || typeof record.data !== 'string') throw Error()
+        const bytes = decode(fragment)
+        const aes = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['decrypt'])
+        const content = await crypto.subtle.decrypt({ name:'AES-GCM', iv:decode(record.iv) }, aes, decode(record.data))
+        const { origin, at } = decodeJSON(content)
+        if (!Number.isFinite(at) || typeof origin !== 'string' ||
+            !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/.test(origin)) throw Error()
+        const key = await crypto.subtle.importKey('raw', bytes, { name:'HMAC', hash:'SHA-256' }, false, ['sign'])
+        const proof = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('diegao-embed-v1:' + origin))
+        const token = btoa(String.fromCharCode(...new Uint8Array(proof))).replace(/\+/g,'-').replace(/\//g,'_').slice(0,32)
+        return { origin, at, url:origin + '/#' + token }
+      } finally { clearTimeout(limit) }
+    }
+    function ping() {
+      frame.contentWindow.postMessage({ type:'diegao-ping' },target.origin)
+    }
+    function unavailable() {
+      show('暂时连不上电脑','请确认电脑已联网并打开试玩台。页面会自动尝试重连。')
+      timer = setTimeout(() => { if (!document.hidden) connect() },15000)
+    }
+    async function connect(fallback = false, badKey = false, tried = '') {
+      const attempt = ++serial
+      clearTimeout(timer)
+      connected = false
+      show('正在连接试玩台','请保持电脑在线。',true)
+      try {
+        const route = await lookup(fallback)
+        if (serial !== attempt) return
+        if (target && target.at > route.at) return fallback ? unavailable() : connect(true)
+        // A live document may contain an unsent draft. Let it reconnect in place.
+        if (route.url === target?.url && (everReady || tried === route.url)) {
+          ping()
+        } else {
+          target = route
+          everReady = false
+          frame.src = route.url
+        }
+        timer = setTimeout(() => fallback ? unavailable() : connect(true, false, route.url),fallback ? 10000 : 8000)
+      } catch (error) {
+        if (serial !== attempt) return
+        const wrong = badKey || error.name === 'OperationError'
+        if (!fallback) return connect(true, wrong)
+        if (wrong) return invalid()
+        unavailable()
+      }
+    }
+    function resume() {
+      if (document.hidden) return
+      if (!connected) return connect()
+      clearTimeout(timer)
+      ping()
+      timer = setTimeout(connect,5500)
+    }
+    window.addEventListener('message', e => {
+      if (!target || e.source !== frame.contentWindow || e.origin !== target.origin) return
+      if (e.data?.type === 'diegao-ready') {
+        serial++
+        clearTimeout(timer)
+        connected = everReady = true
+        panel.hidden = true
+      } else if (e.data?.type === 'diegao-offline' && connected) {
+        connect()
+      }
+    })
+    window.addEventListener('hashchange',() => location.reload())
+    if (!/^[A-Za-z0-9_-]{43}$/.test(fragment)) invalid()
+    else if (!window.crypto?.subtle) {
+      show('浏览器暂不支持此入口','请在系统浏览器中打开完整的收藏链接。')
+      button.hidden = true
+    } else {
+      button.onclick = () => connect()
+      window.addEventListener('online', resume)
+      window.addEventListener('pageshow',e => { if (e.persisted) resume() })
+      document.addEventListener('visibilitychange',resume)
+      connect()
+    }
+  </script>
+</body>
+</html>
