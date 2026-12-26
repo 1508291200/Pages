@@ -1,0 +1,22 @@
+.queueInner small { white-space: nowrap; flex-shrink: 0; }
+.actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-bottom: 0;
+  background: white;
+  padding: 12px 0 max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+.paper textarea { scroll-margin-bottom: 100px; }
+#notice { pointer-events: none; }
+@media (max-width: 720px) {
+  .actions { position:static; }
+  .qhead { grid-template-columns: minmax(0, 1fr) 110px; }
+  .paper label small { float:none; }
+  .option span small { display:block; }
+  .actions { gap:2px; }
+  .actions .row { gap:5px; }
+  .actions button, .actions .primary { padding: 10px 8px; }
+  .option strong { line-height: 1.6; }
+}
