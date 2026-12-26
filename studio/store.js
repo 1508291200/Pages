@@ -11,46 +11,126 @@ function decode(s){return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Arra
 function segment(s){if(!s||/[\\/\x00-\x1f]/.test(s)||/^\.+$/.test(s))throw Error('目录或文件名不合法'); return encodeURIComponent(s)}
 const path=s=>s.split('/').map(segment).join('/');
 export function writable(file){return file===BOARD || (/^[^./\\][^/\\]*\.md$/i.test(file)&&!/^agents\.md$/i.test(file)) || /^studio\/images\/[a-f0-9-]+\.jpg$/.test(file)}
+export function parseBank(text){
+  let bank;
+  try { bank=text?JSON.parse(text):{}; }
+  catch { throw Error('题库 JSON 无法解析，请检查 '+BANK+'。'); }
+  if(!bank||typeof bank!=='object'||Array.isArray(bank)||
+     (bank.project!=null&&typeof bank.project!=='string')||
+     !['questions','confirmed','flow','followups'].every(k=>bank[k]==null||Array.isArray(bank[k]))||
+     ![...(bank.questions||[]),...(bank.followups||[])].every(q=>Array.isArray(q?.options)&&q.options.every(Array.isArray))||
+     ![...(bank.questions||[]),...(bank.confirmed||[])].every(q=>q?.id!=null))throw Error('题库结构不兼容，请检查 '+BANK+'。');
+  return bank;
+}
+export function credentials(repo,key){
+  repo=repo.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/i,'');
+  key=key.trim().replace(/^(?:Bearer|token)\s+/i,'');
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo))throw Error('仓库格式为 用户名/仓库名，也可填写 GitHub 仓库首页地址。');
+  if(!key)throw Error('请先输入精细授权令牌。');
+  if(!/^[\x21-\x7e]{1,2048}$/.test(key))throw Error('令牌包含空格、换行或不支持的字符，请重新复制完整令牌。');
+  return {repo,key};
+}
+function apiError(response,detail,writing){
+  const status=response.status;
+  const header=name=>response.headers.get(name);
+  const limited=status===429||status===403&&(header('x-ratelimit-remaining')==='0'||header('retry-after')||/rate limit|abuse detection/i.test(detail));
+  const branchMissing=status===404&&/no commit found for the ref develop|branch not found/i.test(detail);
+  let message;
+  if(limited){
+    const seconds=Number(header('retry-after')),reset=Number(header('x-ratelimit-reset'));
+    const when=seconds>0?`${seconds} 秒后`:reset*1000>Date.now()?new Date(reset*1000).toLocaleTimeString('zh-CN')+' 后':'稍后';
+    message=`GitHub API 请求达到限额，请${when}重试，无需更换令牌。`;
+  }else if(status===401)message='令牌无效、已过期或被撤销。请确认使用的是完整的 GitHub 令牌，而非登录密码。';
+  else if(status===403)message=(writing?'写入':'读取')+'被拒绝。请检查令牌的仓库范围、Contents '+(writing?'读写权限和 develop 分支保护。':'读取权限及组织审批状态。');
+  else if(branchMissing)message='仓库中找不到 develop 分支，请确认分支名称。';
+  else if(status===404)message='找不到文件或目录，请确认仓库访问范围及 develop 分支。';
+  else if(status===409)message=writing?'远端已更新，未覆盖对方的修改。':'仓库可能为空，请先在 develop 分支提交项目文件。';
+  else if(status===422)message=writing?'版本或写入条件已变更，请重新同步。':'GitHub 无法读取指定版本，请检查分支或文件路径。';
+  else if(status>=500)message='GitHub 服务暂时不可用，请稍后重试。';
+  else message='GitHub 请求失败，请检查网络和仓库设置。';
+  return Object.assign(Error(`HTTP ${status} · ${message}`),{status,limited,branchMissing});
+}
 export class Git {
   #key;
   constructor(repo,key){
-    if(!/^[\w.-]+\/[\w.-]+$/.test(repo))throw Error('仓库格式为 用户名/仓库名');
-    this.repo=repo;this.root='https://api.github.com/repos/'+path(repo);this.#key=key;
+    const auth=credentials(repo,key);
+    this.repo=auth.repo;this.root='https://api.github.com/repos/'+path(auth.repo);this.#key=auth.key;
   }
   async api(url,body){
-    let response;
-    try { response=await fetch(this.root+url,{method:body?'PUT':'GET',headers:{Authorization:'Bearer '+this.#key,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(body?{'Content-Type':'application/json'}:{})},body:body&&JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(22000)}); }
-    catch{throw Error('GitHub 网络请求中断。若刚才在保存，请刷新核对远端版本。')}
-    if(!response.ok){
-      const detail={401:'授权已过期或令牌无效，请重新连接。',403:'访问被拒绝，请检查 Contents 读写权限或 API 限额。',404:'未找到仓库、develop 分支或文件，请检查访问范围。',409:'远端已更新，未覆盖对方的修改。',422:'版本或写入条件已变更，请重新同步。'};
-      throw Object.assign(Error(detail[response.status]||'GitHub 请求失败：'+response.status),{status:response.status});
-    }
-    return response.json();
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),22000);
+    let response,data;
+    try {
+      response=await fetch(this.root+url,{
+        method:body?'PUT':'GET',
+        headers:{Authorization:'Bearer '+this.#key,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(body?{'Content-Type':'application/json'}:{})},
+        body:body&&JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:controller.signal
+      });
+      data=await response.json();
+    }catch(e){
+      if(response&&!response.ok)throw apiError(response,'',!!body);
+      const reason=controller.signal.aborted?'连接超时':e instanceof SyntaxError?'返回的不是有效 JSON':'网络请求中断';
+      throw Error(`GitHub ${reason}。请检查网络能否访问 api.github.com，确认仓库未迁移后重试。`+(body?'写入结果未知，请先核对远端版本。':''));
+    }finally{clearTimeout(timer)}
+    if(!response.ok)throw apiError(response,data?.message||'',!!body);
+    return data;
   }
   async list(dir=''){
-    const rows=await this.api('/contents'+(dir?'/'+path(dir):'')+'?ref=develop');
+    let rows;
+    try{rows=await this.api('/contents'+(dir?'/'+path(dir):'')+'?ref=develop')}
+    catch(e){
+      if(dir||e.status!==404||e.branchMissing)throw e;
+      // A private repository outside the token's scope is also reported as 404.
+      try{await this.api('')}
+      catch(repoError){
+        if(repoError.status!==404)throw repoError;
+        throw Error('HTTP 404 · 仓库不存在或令牌不可见。请检查所有者/仓库名，以及令牌的 Resource owner 和 Only select repositories。');
+      }
+      try{await this.api('/branches/develop')}
+      catch(branchError){
+        if(branchError.status!==404)throw branchError;
+        throw Error('HTTP 404 · 仓库可见，但未找到 develop 分支。请确认分支存在且令牌有 Contents 读取权限。');
+      }
+      throw Error('HTTP 404 · 仓库和 develop 分支可见，但无法读取根目录。请检查 Contents 权限。');
+    }
     if(!Array.isArray(rows))throw Error('目录读取失败');return rows.filter(x=>!x.name.startsWith('.'));
   }
   async projects(){
     const dirs=(await this.list()).filter(x=>x.type==='dir');
     if(!dirs.length)throw Error('develop 暂无项目目录。请先在仓库中建立项目。');
-    const found=[], aliases=new Map();
-    for(const dir of dirs){
-      const p={id:dir.name,bank:{},docs:[]};found.push(p);
-      if(dirs.length>20)continue;
-      const children=await this.list(p.id);
-      if(children.some(x=>x.type==='dir'&&x.name==='studio')){
-        const data=await this.get(p.id,BANK,'develop',true);
-        if(data.text){p.bank=JSON.parse(data.text);for(const [k,v] of Object.entries(p.bank.aliases||{}))aliases.set(k,v)}
+    const found=dirs.map(dir=>({id:dir.name,bank:{},docs:[]})),aliases=new Map();
+    // Avoid requesting every unchanged directory twice on the initial connection.
+    const scan=async p=>{
+      try{
+        const entries=await this.list(p.id);
+        if(entries.some(x=>x.type==='dir'&&x.name==='studio')){
+          const data=await this.get(p.id,BANK,'develop',true);
+          p.bank=parseBank(data.text);
+        }
+        p.discovery={entries,bank:p.bank};
+      }catch(e){
+        if(e.status===401||e.limited)throw e;
+        p.issue=e.message;
       }
-    }
+    };
+    if(found.length<=20)for(let i=0;i<found.length;i+=3)await Promise.all(found.slice(i,i+3).map(scan));
+    for(const p of found)for(const [k,v] of Object.entries(p.bank.aliases||{}))if(typeof v==='string')aliases.set(k,v);
     for(const p of found)p.name=p.bank.project||aliases.get(p.id)||p.id;
-    return found.sort((a,b)=>Number(!!b.bank.questions)-Number(!!a.bank.questions));
+    return found.sort((a,b)=>Number(!!a.issue)-Number(!!b.issue)||Number(!!b.bank.questions)-Number(!!a.bank.questions));
+  }
+  async load(project,discovery){
+    const entries=discovery?.entries||await this.list(project.id);
+    if(!entries.some(x=>x.type==='dir'&&x.name==='studio'))return [entries,{text:'',sha:null},{}];
+    const [stored,bank]=await Promise.all([
+      this.get(project.id,BOARD,'develop',true),
+      discovery?discovery.bank:this.get(project.id,BANK,'develop',true).then(data=>parseBank(data.text))
+    ]);
+    return [entries,stored,bank];
   }
   async get(dir,file,ref='develop',optional=false){
     let data;
     try{data=await this.api('/contents/'+segment(dir)+'/'+path(file)+'?ref='+encodeURIComponent(ref))}
-    catch(e){if(optional&&e.status===404)return {text:'',sha:null};throw e}
+    catch(e){if(optional&&e.status===404&&!e.branchMissing)return {text:'',sha:null};throw e}
     if(data.type!=='file'||data.encoding!=='base64'||data.size>1000000)throw Error('仅支持小于 1 MB 的普通文件。');
     return {text:file.endsWith('.jpg')?'data:image/jpeg;base64,'+data.content.replace(/\s/g,''):decode(data.content),sha:data.sha};
   }

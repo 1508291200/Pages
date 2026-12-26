@@ -10,6 +10,22 @@
 }
 .paper textarea { scroll-margin-bottom: 100px; }
 #notice { pointer-events: none; }
+.connect [hidden] { display:none !important; }
+.connect .remember { display:flex; align-items:center; gap:10px; cursor:pointer; margin:10px 0; }
+.connect .remember input[type=checkbox] {
+  width:18px; height:18px; margin:0; padding:0; accent-color:var(--violet); cursor:pointer;
+}
+.connect #passphraseFields p { font-size:13px; }
+.connect #connectError, .connection-warning {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:12px 14px; border-radius:10px; background:#fff1e2; color:#893c18;
+  white-space:pre-line; font-size:14px;
+}
+.connect #connectError { margin-top:14px; align-items:flex-start; flex-direction:column; }
+.connection-warning { margin-bottom:18px; flex-wrap:wrap; }
+.connection-warning summary { color:inherit; }
+.connection-warning p { color:inherit; }
+.connect #connectError button, .connection-warning button { font-size:13px; padding:8px 12px; }
 @media (max-width: 720px) {
   .actions { position:static; }
   .qhead { grid-template-columns: minmax(0, 1fr) 110px; }

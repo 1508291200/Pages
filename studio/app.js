@@ -1,4 +1,6 @@
-import {Git,Demo,BOARD,BANK,initial,json,writable} from './store.js';
+import {Git,Demo,BOARD,BANK,initial,json,writable,credentials,parseBank} from './store.js?v=2';
+import {saved,seal,persist,unlock,forget} from './vault.js';
+import {assistantPanel} from './assistant.js';
 import {diffLines} from './markdown.js';
 import {panels,jpeg} from './panels.js';
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');
@@ -19,24 +21,92 @@ function popup(title,content){modal.innerHTML=`<div class="row split"><h2>${h(ti
 function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)}
 function fail(e){toast(e.message||'操作未完成');if($('#sync'))$('#sync').textContent='同步异常';}
 function landing(){
+  assistantPanel(null);
+  const locked=saved();
   app.innerHTML=`<div class="welcome"><header>${brand}<span class="micro">游戏策划工作台</span></header>
   <main class="welcome-grid"><div class="intro"><div class="eyebrow"><i></i> GAME DESIGN WORKSPACE</div><h1>让灵感落地，<br>让决策<span>有迹可循。</span></h1><p>把策划文档、逐题评审和版本历史放在同一个地方。<br>从手机到电脑，接着上次的进度继续。</p><img src="art.svg" alt="漂浮小岛上的蓝顶城堡"></div>
-  <section class="connect card"><div class="bigicon">${icon('box')}</div><h2>连接项目仓库</h2><p>从 GitHub 读取项目，保存到 <b>develop</b> 分支。</p>
-  <label>GitHub 仓库<input id="repo" value="1508291200/Inspiration" autocapitalize="off" spellcheck="false"></label>
-  <label>精细授权令牌 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌 ↗</a><input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></label>
+  <section class="connect card"><div class="bigicon">${icon('box')}</div><h2>${locked?'解锁项目仓库':'连接项目仓库'}</h2><p>从 GitHub 读取项目，保存到 <b>develop</b> 分支。</p>
+  ${locked?`<label>本机口令<input id="unlockPassphrase" type="password" autocomplete="off" maxlength="256" placeholder="输入此浏览器设置的口令"></label>
+    ${btn('unlock','解锁并连接 '+icon('right'),'primary wide')}
+    <div class="row split"><span class="muted">断开连接不删除加密记录。</span>${btn('forget','忘记本机令牌','link warn')}</div>
+    <details><summary>改用其他令牌或仓库</summary>`:''}
+  <label>GitHub 仓库<input id="repo" value="1508291200/Inspiration" autocapitalize="off" spellcheck="false" autocomplete="off" maxlength="256"></label>
+  <label>精细授权令牌 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">创建令牌 ↗</a><input id="key" type="password" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="github_pat_…"></label>
   <details><summary>首次连接如何授权？</summary><p>选择 Only select repositories，仅勾选目标仓库。将 Repository permissions → Contents 设为 Read and write。建议设置较短有效期。请勿在聊天中发送令牌。</p></details>
-  ${btn('connect','连接工作台 '+icon('right'),'primary wide')}${btn('demo','先体验示例项目','wide')}
-  <small>令牌仅在当前页面内存中使用，刷新或退出即清除。示例使用本机数据，不连接仓库。</small></section></main>
+  <label class="remember"><input id="remember" type="checkbox">${locked?'替换此浏览器的加密记录':'在此浏览器加密保存令牌'}</label>
+  <div id="passphraseFields" hidden><label>设置本机口令<input id="passphrase" type="password" autocomplete="new-password" maxlength="256" placeholder="至少 10 个字符，不是 GitHub 密码"></label>
+    <p>仅在可信设备上启用。请选择独立的长口令，无法找回。手机和电脑需分别设置；清除网站数据会删除本机记录。</p></div>
+  ${btn('connect','连接工作台 '+icon('right'),'primary wide')}${locked?'</details>':''}
+  <div id="connectError" role="alert" hidden></div>
+  ${btn('demo','先体验示例项目','wide')}
+  <small>${locked?'加密记录仅保留在此浏览器，忘记本机令牌不会撤销 GitHub 授权。':'默认仅本次连接使用令牌，不保存到浏览器。'}示例使用本机数据，不连接仓库。</small></section></main>
   <footer><span>叠稿 &nbsp; / &nbsp; CARD­BOARD COSMOS</span><span>GitHub Pages · 轻量协作</span></footer></div>`;
 }
-function validBoard(text){const data=text?JSON.parse(text):initial();if(data.schema!==1||!data.answers||!['tasks','ideas','params','extra','flow'].every(k=>Array.isArray(data[k])))throw Error('工作台数据版本不兼容，已停止写入。');return data}
-async function openProject(project,where='home'){
-  const [entries,stored,pack]=await Promise.all([api.list(project.id),api.get(project.id,BOARD,'develop',true),api.get(project.id,BANK,'develop',true)]);
-  const base=pack.text?JSON.parse(pack.text):{};const data=validBoard(stored.text);
+function validBoard(text){
+  let data;
+  try{data=text?JSON.parse(text):initial()}catch{throw Error('工作台 JSON 无法解析，请检查 '+BOARD+'。')}
+  if(data?.schema!==1||!data.answers||typeof data.answers!=='object'||Array.isArray(data.answers)||
+    !['tasks','ideas','params','extra','flow'].every(k=>Array.isArray(data[k]))||
+    (data.round2!=null&&!Array.isArray(data.round2))||
+    ![...data.extra,...(data.round2||[])].every(q=>q?.id&&Array.isArray(q.options))||
+    ![...data.tasks,...data.ideas,...data.params].every(x=>x&&typeof x==='object'))throw Error('工作台数据版本不兼容，已停止写入。');
+  return data;
+}
+async function openProject(project,where='home',discovery){
+  let entries,stored,base;
+  if(api instanceof Git)[entries,stored,base]=await api.load(project,discovery);
+  else{
+    const [files,board,pack]=await Promise.all([api.list(project.id),api.get(project.id,BOARD,'develop',true),api.get(project.id,BANK,'develop',true)]);
+    entries=files;stored=board;base=parseBank(pack.text);
+  }
+  const data=validBoard(stored.text);
   const docs=entries.filter(x=>x.type==='file'&&/\.md$/i.test(x.name)).map(x=>x.name).sort((x,y)=>Number(y===base.document)-Number(x===base.document)||Number(!writable(x))-Number(!writable(y)));
+  delete project.issue;
   p=project;bank=base;p.docs=docs;p.name=base.project||p.name;sha=stored.sha;b=data;
   blocked=null;stage=1;filter='all';pos=nextOpen(0);doc=null;editing=false;dirty=false;preview=false;historyFile=BOARD;memo.clear();
   await go(where);
+}
+async function connect(action){
+  const error=$('#connectError');
+  error.hidden=true;
+  let service,ciphertext;
+  if(action==='demo')service=new Demo();
+  else{
+    const auth=action==='unlock'?await unlock($('#unlockPassphrase').value):credentials($('#repo').value,$('#key').value);
+    service=new Git(auth.repo,auth.key);
+    if(action==='connect'&&$('#remember').checked){
+      if(saved()&&!confirm('成功连接后将替换此浏览器原有的加密记录，是否继续？'))return;
+      ciphertext=await seal(auth.repo,auth.key,$('#passphrase').value);
+    }
+  }
+  const found=await service.projects();
+  api=service;projects=found;
+  const inputs=[...app.querySelectorAll('input[type=password]')];
+  try{
+    for(const project of found){
+      if(project.issue)continue;
+      try{await openProject(project,'home',project.discovery)}
+      catch(e){
+        if(e.status===401||e.limited||!$('#connectError'))throw e;
+        project.issue=e.message;continue;
+      }
+      for(const input of inputs)input.value='';
+      if(ciphertext){
+        try{persist(ciphertext);toast('已在此浏览器加密保存，下次使用本机口令解锁。')}
+        catch{popup('已连接，但未保存新令牌','<p>浏览器无法保存加密记录，请检查网站数据权限或剩余空间。当前连接仍然有效。</p>')}
+      }
+      return;
+    }
+    throw Error('没有可打开的项目。'+found.slice(0,3).map(x=>x.id+'：'+x.issue).join('\n'));
+  }catch(e){
+    if($('#connectError')){api=p=bank=b=null;projects=[]}
+    throw e;
+  }finally{for(const project of found)delete project.discovery}
+}
+function discoveryNotice(){
+  const issues=projects.filter(x=>x.issue);
+  if(!issues.length)return '';
+  return `<div class="connection-warning" id="projectIssues"><details><summary>${issues.length} 个项目暂时无法读取，已打开可用项目</summary>${issues.map(x=>`<p>${h(x.id)}：${h(x.issue)}</p>`).join('')}</details>${btn('rediscover','重新扫描目录')}</div>`;
 }
 function list(n=stage){return n===1?[...(bank.questions||[]),...b.extra]:(b.round2||[])}
 const answer=q=>b.answers[q.id]||{};
@@ -58,19 +128,40 @@ function enqueue(message){
 function showConflict(){popup('更改尚未同步',`<p>${h(blocked.message)} 当前更改仍在此页。可先下载本地副本，再载入远端对照。不会强制覆盖。</p><div class="row">${btn('backup','下载本地副本')}${btn('retry','重试')}${btn('reload','重新载入远端','warn')}</div>`)}
 function stash(){clearTimeout(draftTimer);if(!draft)return;const {id,entry}=draft;draft=null;b.answers[id]=entry;return enqueue('保存评审草稿 '+id)}
 async function flush(){stash();await writeQueue;if(blocked){showConflict();return false}return true}
+async function addQuestion(board,{title,options,context='',source}){
+  if(board!==b||!b)throw Error('当前项目已切换，请重新获取建议。');
+  if(wait)throw Error('工作台正在同步，请稍后重试。');
+  if(b.round2?.length)throw Error('已生成进阶题，不能追加首批问题。');
+  if(unsentEdit||editing)throw Error('请先提交或取消当前编辑。');
+  if(typeof source!=='string'||!source.trim()||typeof title!=='string'||!title.trim()||
+     typeof context!=='string'||!Array.isArray(options)||options.length>20||
+     !options.every(t=>typeof t==='string'&&t.trim()))throw Error('建议题格式无效，请检查题目和选项。');
+  if(b.extra.some(q=>q.source===source))throw Error('这道建议题已加入首批，请勿重复添加。');
+  wait=true;app.inert=true;$('#busy').hidden=false;
+  try{
+    if(!await flush()||blocked)throw Error('已有更改未同步，请先处理保存冲突。');
+    const q={id:'Q'+(b.extra.length+1),category:'虾滑建议',title,context,source,options:options.map(t=>[t,''])};
+    b.extra.push(q);
+    await enqueue('添加虾滑建议题');
+    if(blocked)throw Error('建议题尚未同步，已保留本页内容，请在工作台重试保存。');
+    draw();return q;
+  }finally{wait=false;app.inert=false;$('#busy').hidden=true}
+}
 function layout(content){const n=list(1).length-count(list(1))+list(2).length-count(list(2));
-  app.innerHTML=`<div class="frame"><aside>${brand}<label class="project">${icon('box')}<select id="project" aria-label="切换项目">${projects.map(x=>opt(x.id,x.name,p.id)).join('')}</select>${icon('down')}</label>
+  app.innerHTML=`<div class="frame"><aside>${brand}<label class="project">${icon('box')}<select id="project" aria-label="切换项目">${projects.map(x=>opt(x.id,x.name+(x.issue?'（待重试）':''),p.id)).join('')}</select>${icon('down')}</label>
   <nav>${Object.entries(nav).map(([id,title],i)=>([0,3,8].includes(i)?`<small>${i===0?'评审空间':i===3?'项目资料':'管理'}</small>`:'')+btn('go',icon(id)+title+(id==='review'&&n?`<em>${n}</em>`:''),view===id?'active':'',id)).join('')}</nav>
   <div class="aside-bottom"><div class="branch">${icon('flow')}<span>${api.demo?'本机示例':'develop'}<small>${h(api.repo)}</small></span></div>${btn('logout',icon('exit')+(api.demo?'退出示例':'断开连接'),'plain')}</div></aside>
   <button class="scrim" data-a="menu" aria-label="关闭导航"></button><div class="desk"><header>${btn('menu',icon('menu'),'plain menubtn','','aria-label="导航菜单"')}<span class="crumb">${h(p.name)} <b>/</b> ${nav[view]}</span><div class="row tools">${btn('refresh',icon('sync')+`<span id="sync">${blocked?'未同步':api.demo?'本机示例':'已同步'}</span>`,'plain','','title="重新同步项目"')}${btn('account',h(p.name.slice(0,1)),'avatar','','aria-label="项目设置"')}</div></header><main class="work">${content}</main></div></div>`;
   document.title=nav[view]+' · '+p.name+' · 叠稿';
+  const board=b;
+  assistantPanel({api,project:p,bank,board,view,question:view==='review'?list()[pos]:null,doc,flush,toast,addQuestion:input=>addQuestion(board,input)});
 }
 function heading(title,desc='',action=''){return `<div class="heading row split"><div><h1>${h(title)}</h1>${desc?`<p>${h(desc)}</p>`:''}</div>${action}</div>`}
 const tag=(text,c='')=>`<span class="tag ${c}">${h(text)}</span>`;
 function progress(qs){const done=count(qs);return `<div class="row split"><b>${done} / ${qs.length} 已确认</b><span class="muted">${qs.filter(q=>answer(q).state==='hold').length} 搁置</span></div><progress value="${done}" max="${qs.length||1}"></progress>`}
 function empty(title,text){return `<div class="empty card"><div class="bigicon">${icon(view)}</div><h3>${h(title)}</h3><p>${h(text)}</p></div>`}
 function home(){const qs=list(1), pending=b.tasks.filter(t=>!t.done), idx=qs.findIndex(q=>!complete(q)),next=qs[idx];
-  return `${heading(p.name,api.demo?'示例项目 · 只在本机保存':p.id+'  /  develop',btn('account',icon('box')+' 项目设置'))}
+  return `${heading(p.name,api.demo?'示例项目 · 只在本机保存':p.id+'  /  develop',btn('account',icon('box')+' 项目设置'))}${discoveryNotice()}
   <section class="hero"><div><div class="eyebrow">DESIGN REVIEW &nbsp; / &nbsp; 01</div><h2>${h(bank.title||'项目评审')}</h2><p>${next?'下一题 · '+h(next.title):qs.length?'本批评审已完成，查看决策或进入下一批。':'创建第一道评审题，记录设计取舍。'}</p>${qs.length?progress(qs):''}${btn('go',(next?'继续评审':qs.length?'查看评审':'建立题单')+icon('right'),'primary','review')}</div><img src="art.svg" alt=""></section>
   <div class="stats">${[['log','已确认决策',decided().length+(bank.confirmed||[]).length],['docs','策划文档',p.docs.length],['tasks','待办任务',pending.length],['ideas','灵感记录',b.ideas.length]].map(([id,title,n])=>btn('go',`<i>${icon(id)}</i><span>${title}<strong>${n}</strong></span>${icon('right')}`,'card stat',id)).join('')}</div>
   <div class="twocol"><section class="card pad"><div class="row split"><h3>最近决策</h3>${btn('go','全部记录 '+icon('right'),'link','log')}</div>${logItems().slice(0,4).map(x=>`<div class="line"><b>${h(x.title)}</b><p>${h(x.text)}</p></div>`).join('')||'<p>确认评审后，决定会显示在这里。</p>'}</section><section class="card pad"><div class="row split"><h3>待办任务</h3>${btn('go','管理任务 '+icon('right'),'link','tasks')}</div>${pending.slice(0,4).map(t=>`<div class="line">${h(t.text)}</div>`).join('')||'<p>没有未完成的任务。</p>'}<div class="line"><h3>快速记录</h3><p>先保存想法，稍后再整理。</p>${btn('go',icon('ideas')+' 打开灵感收集','','ideas')}</div></section></div>`;
@@ -146,10 +237,13 @@ async function writeDoc(){
 async function syncAction(action,val){
   if(action==='close'){modal.close();return}
   if(action==='menu'){$('.frame').classList.toggle('open');return}
-  if(action==='connect'||action==='demo'){
-    if(action==='connect'&&!$('#key').value.trim())return toast('请先输入精细授权令牌。');
-    const service=action==='demo'?new Demo():new Git($('#repo').value.trim(),$('#key').value.trim());
-    $('#key').value='';const found=await service.projects();api=service;projects=found;await openProject(found[0]);return;
+  if(['connect','unlock','demo'].includes(action))return connect(action);
+  if(action==='forget'){
+    if(!confirm('删除此浏览器保存的加密记录？不会撤销 GitHub 授权，也不影响其他设备。'))return;
+    forget();
+    if(api){modal.close();toast('已删除本机加密记录，本次连接仍有效。')}
+    else{landing();toast('已删除本机加密记录。')}
+    return;
   }
   if(action==='backup')return download('studio-local.json',json(b));
   if(action==='doccopy')return download(doc.file,doc.draft);
@@ -168,7 +262,19 @@ async function syncAction(action,val){
   }
   switch(action){
     case 'logout':modal.close();api=p=b=bank=doc=restore=null;projects=[];historyRows=[];memo.clear();unsentEdit=false;modal.innerHTML='';document.title='叠稿 · 游戏策划工作台';landing();break;
-    case 'account':popup('项目设置',`<p>项目目录：${h(p.id)}<br>来源：${h(api.repo)}${api.demo?'':' · develop'}</p><p>切换项目不会合并各自的资料。新增项目时，请在仓库根目录建立包含文档的文件夹，然后重新连接。</p><p>评审、任务和笔记保存在各项目的 studio/board.json。换设备前确认已同步；在另一台设备点击同步按钮读取最新版本。</p><div class="row">${btn('backup','导出工作台数据')}${btn('logout','断开连接','warn')}</div>`);break;
+    case 'account':popup('项目设置',`<p>项目目录：${h(p.id)}<br>来源：${h(api.repo)}${api.demo?'':' · develop'}</p><p>切换项目不会合并各自的资料。新增项目时，请在仓库根目录建立包含文档的文件夹，然后重新连接。</p><p>评审、任务和笔记保存在各项目的 studio/board.json。换设备前确认已同步；在另一台设备点击同步按钮读取最新版本。</p>${!api.demo&&saved()?`<p>此浏览器存有加密记录。断开仅结束本次连接；忘记只删除此浏览器的记录，不撤销 GitHub 授权。</p>${btn('forget','忘记本机令牌','link warn')}`:''}<div class="row">${btn('backup','导出工作台数据')}${btn('logout','断开连接','warn')}</div>`);break;
+    case 'rediscover':{
+      const found=await api.projects(),current=found.find(x=>x.id===p.id);
+      if(!current)throw Error('当前目录已移除，请断开后重新连接。');
+      for(const item of found){
+        if(!item.issue&&projects.some(x=>x.id===item.id&&x.issue)){
+          try{const [,stored]=await api.load(item,item.discovery);validBoard(stored.text)}
+          catch(e){if(e.status===401||e.limited)throw e;item.issue=e.message}
+        }
+        delete item.discovery;
+      }
+      projects=found;draw();toast(found.some(x=>x.issue)?'仍有项目无法读取，请查看错误详情。':'已更新项目列表。');break;
+    }
     case 'project':await openProject(projects.find(x=>x.id===val));break;
     case 'refresh':if(api.demo)api=new Demo();await openProject(p,view);toast('已读取最新版本');break;
     case 'go':if(val==='review'){stage=1;filter='all';pos=nextOpen(0)}if(val==='history')historyFile=BOARD;await go(val);break;
@@ -234,12 +340,33 @@ async function syncAction(action,val){
 }
 async function run(act,val){
   if(wait)return;wait=true;$('#busy').hidden=false;app.inert=true;
-  try{await syncAction(act,val)}catch(e){fail(e);if($('#project')&&p)$('#project').value=p.id}
+  try{await syncAction(act,val)}catch(e){
+    const alert=$('#connectError');
+    if(alert){
+      alert.hidden=false;
+      alert.textContent=e.message||'连接失败，请检查网络后重试。';
+      if(['connect','unlock','demo'].includes(act)){
+        const retry=document.createElement('button');retry.type='button';retry.id='reconnect';retry.textContent='重试连接';
+        retry.addEventListener('click',()=>run(act));alert.append(retry);
+      }
+      alert.scrollIntoView({block:'nearest'});
+    }else{fail(e);if($('#project')&&p)$('#project').value=p.id}
+  }
   finally{wait=false;app.inert=false;$('#busy').hidden=true}
 }
 document.addEventListener('click',e=>{const n=e.target.closest('[data-a]');if(n)run(n.dataset.a,n.dataset.v)});
 document.addEventListener('submit',e=>{e.preventDefault();if(e.target.id==='capture')run('capture')});
-document.addEventListener('change',e=>{if(e.target.tagName==='SELECT')run(e.target.id,e.target.value)});
+document.addEventListener('change',e=>{
+  if(e.target.id==='remember'){
+    $('#passphraseFields').hidden=!e.target.checked;
+    if(!e.target.checked)$('#passphrase').value='';
+  }
+  if(e.target.tagName==='SELECT'&&app.contains(e.target))run(e.target.id,e.target.value);
+});
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||e.isComposing||!['key','passphrase','unlockPassphrase'].includes(e.target.id))return;
+  e.preventDefault();run(e.target.id==='unlockPassphrase'?'unlock':'connect');
+});
 document.addEventListener('input',e=>{
   if(e.target.id==='editor'){doc.draft=e.target.value;dirty=doc.draft!==doc.text;return}
   if(e.target.id!=='note'&&e.target.name!=='vote')return;
