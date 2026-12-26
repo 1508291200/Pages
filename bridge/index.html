@@ -49,7 +49,7 @@
     const decode = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0))
     const decodeJSON = bytes => JSON.parse(new TextDecoder().decode(bytes))
     const fragment = location.hash.slice(1)
-    let serial = 0, timer, target, connected = false, everReady = false
+    let serial = 0, timer, target, connected = false, everReady = false, retry = 5000
 
     function show(title, text, pending = false) {
       panel.hidden = false
@@ -66,9 +66,10 @@
       const controller = new AbortController()
       const limit = setTimeout(() => controller.abort(),fallback ? 7000 : 4500)
       try {
-        const response = await fetch((fallback ? api : raw) + Date.now(), {
+        // The raw CDN can keep the previous host cached after a restart.
+        const response = await fetch((fallback ? raw : api) + Date.now(), {
           cache:'no-store', credentials:'omit', signal:controller.signal,
-          headers:fallback ? { Accept:'application/vnd.github.raw+json' } : {}
+          headers:fallback ? {} : { Accept:'application/vnd.github.raw+json' }
         })
         if (!response.ok) throw Error()
         const json = await response.json()
@@ -91,7 +92,8 @@
     }
     function unavailable() {
       show('暂时连不上电脑','请确认电脑已联网并打开试玩台。页面会自动尝试重连。')
-      timer = setTimeout(() => { if (!document.hidden) connect() },15000)
+      timer = setTimeout(() => { if (!document.hidden) connect() },retry)
+      retry = Math.min(180000, retry * 2)
     }
     async function connect(fallback = false, badKey = false, tried = '') {
       const attempt = ++serial
@@ -132,6 +134,7 @@
         serial++
         clearTimeout(timer)
         connected = everReady = true
+        retry = 5000
         panel.hidden = true
       } else if (e.data?.type === 'diegao-offline' && connected) {
         connect()
