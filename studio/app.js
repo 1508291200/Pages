@@ -1,6 +1,6 @@
 import {Git,Demo,BOARD,BANK,initial,json,writable,credentials,parseBank} from './store.js?v=2';
 import {saved,seal,persist,unlock,forget} from './vault.js';
-import {assistantPanel} from './assistant.js';
+import {assistantPanel,openAction} from './assistant.js?v=3';
 import {diffLines} from './markdown.js';
 import {panels,jpeg} from './panels.js';
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal');
@@ -48,7 +48,10 @@ function validBoard(text){
   if(data?.schema!==1||!data.answers||typeof data.answers!=='object'||Array.isArray(data.answers)||
     !['tasks','ideas','params','extra','flow'].every(k=>Array.isArray(data[k]))||
     (data.round2!=null&&!Array.isArray(data.round2))||
-    ![...data.extra,...(data.round2||[])].every(q=>q?.id&&Array.isArray(q.options))||
+    (data.archives!=null&&!Array.isArray(data.archives))||
+    (data.rounds!=null&&(!Array.isArray(data.rounds)||data.rounds.some(g=>
+      !data.round2?.length||typeof g?.source!=='string'||!Array.isArray(g.questions)||!g.questions.length)))||
+    ![...data.extra,...(data.round2||[]),...(data.rounds||[]).flatMap(g=>g.questions)].every(q=>q?.id&&typeof q.title==='string'&&Array.isArray(q.options)&&q.options.every(Array.isArray))||
     ![...data.tasks,...data.ideas,...data.params].every(x=>x&&typeof x==='object'))throw Error('工作台数据版本不兼容，已停止写入。');
   return data;
 }
@@ -63,7 +66,7 @@ async function openProject(project,where='home',discovery){
   const docs=entries.filter(x=>x.type==='file'&&/\.md$/i.test(x.name)).map(x=>x.name).sort((x,y)=>Number(y===base.document)-Number(x===base.document)||Number(!writable(x))-Number(!writable(y)));
   delete project.issue;
   p=project;bank=base;p.docs=docs;p.name=base.project||p.name;sha=stored.sha;b=data;
-  blocked=null;stage=1;filter='all';pos=nextOpen(0);doc=null;editing=false;dirty=false;preview=false;historyFile=BOARD;memo.clear();
+  blocked=null;resumeReview();doc=null;editing=false;dirty=false;preview=false;historyFile=BOARD;memo.clear();
   await go(where);
 }
 async function connect(action){
@@ -108,14 +111,45 @@ function discoveryNotice(){
   if(!issues.length)return '';
   return `<div class="connection-warning" id="projectIssues"><details><summary>${issues.length} 个项目暂时无法读取，已打开可用项目</summary>${issues.map(x=>`<p>${h(x.id)}：${h(x.issue)}</p>`).join('')}</details>${btn('rediscover','重新扫描目录')}</div>`;
 }
-function list(n=stage){return n===1?[...(bank.questions||[]),...b.extra]:(b.round2||[])}
+// The original two batches stay in their original slots; later batches are opt-in.
+function list(n=stage){
+  if(n===1)return [...(bank.questions||[]),...b.extra];
+  if(n===2)return b.round2||[];
+  return b.rounds?.[n-3]?.questions||[];
+}
+const latest=()=>b.round2?.length?2+(b.rounds?.length||0):1;
+const stages=()=>Array.from({length:latest()},(_,i)=>i+1);
+const allQuestions=()=>stages().flatMap(list);
 const answer=q=>b.answers[q.id]||{};
-const complete=q=>answer(q).state==='done';
+const complete=q=>{
+  const a=answer(q);
+  return a.state==='done'&&(a.choice==='X'?!!a.note?.trim():q.options.some((_,i)=>letter(i)===a.choice));
+};
 const count=qs=>qs.filter(complete).length;
-const allDone=()=>list(1).length>0&&count(list(1))===list(1).length;
-const decided=()=>[...list(1),...list(2)].filter(complete);
+const roundDone=n=>list(n).length>0&&list(n).every(complete);
+const allDone=()=>stages().every(roundDone);
+const resumeStage=()=>stages().find(n=>!roundDone(n))||latest();
+function resumeReview(){stage=resumeStage();filter='all';pos=nextOpen(0)}
+const decided=()=>allQuestions().filter(complete);
+function usedSources(){
+  const groups=[...(b.rounds||[]),...(b.archives||[])];
+  return new Set([...groups,...allQuestions(),...groups.flatMap(g=>g?.questions||[])].map(x=>x?.source).filter(Boolean));
+}
+function nextId(n,offset=0){
+  const used=new Set([...allQuestions(),...(bank.confirmed||[]),...(b.archives||[]).flatMap(a=>a?.questions||[])].map(q=>q?.id));
+  let i=n===1?b.extra.length+1:list(n).length+1;
+  while(true){
+    const id=n===1?'Q'+i:'R'+n+'-'+String(i).padStart(2,'0');i++;
+    if(!used.has(id)&&!Object.hasOwn(b.answers,id)&&offset--===0)return id;
+  }
+}
+function appendQuestion(q){
+  const n=latest(),item={...q,id:nextId(n)};
+  (n===1?b.extra:list(n)).push(item);
+  return item;
+}
 const chosen=(q,a=answer(q))=>a.choice==='X'?'自定义方案':q.options[a.choice?.charCodeAt(0)-65]?.[0]||'';
-function nextOpen(from){const qs=list();for(const state of ['open','hold'])for(let n=0;n<qs.length;n++){const i=(from+n)%qs.length;const a=answer(qs[i]);if(!complete(qs[i])&&((a.state==='hold')===(state==='hold')))return i}return 0}
+function nextOpen(from,n=stage){const qs=list(n);for(const state of ['open','hold'])for(let step=0;step<qs.length;step++){const i=(from+step)%qs.length;const a=answer(qs[i]);if(!complete(qs[i])&&((a.state==='hold')===(state==='hold')))return i}return 0}
 function updateStatus(str){if($('#sync'))$('#sync').textContent=str}
 function enqueue(message){
   b.updated=now();const payload=json(b);updateStatus('保存中…');
@@ -128,48 +162,100 @@ function enqueue(message){
 function showConflict(){popup('更改尚未同步',`<p>${h(blocked.message)} 当前更改仍在此页。可先下载本地副本，再载入远端对照。不会强制覆盖。</p><div class="row">${btn('backup','下载本地副本')}${btn('retry','重试')}${btn('reload','重新载入远端','warn')}</div>`)}
 function stash(){clearTimeout(draftTimer);if(!draft)return;const {id,entry}=draft;draft=null;b.answers[id]=entry;return enqueue('保存评审草稿 '+id)}
 async function flush(){stash();await writeQueue;if(blocked){showConflict();return false}return true}
-async function addQuestion(board,{title,options,context='',source}){
+function checkApproval(board,source){
   if(board!==b||!b)throw Error('当前项目已切换，请重新获取建议。');
+  if(!(api instanceof Git)||api.repo.toLowerCase()!=='1508291200/inspiration')throw Error('请先连接已配对的项目仓库。');
   if(wait)throw Error('工作台正在同步，请稍后重试。');
-  if(b.round2?.length)throw Error('已生成进阶题，不能追加首批问题。');
   if(unsentEdit||editing)throw Error('请先提交或取消当前编辑。');
-  if(typeof source!=='string'||!source.trim()||typeof title!=='string'||!title.trim()||
-     typeof context!=='string'||!Array.isArray(options)||options.length>20||
-     !options.every(t=>typeof t==='string'&&t.trim()))throw Error('建议题格式无效，请检查题目和选项。');
-  if(b.extra.some(q=>q.source===source))throw Error('这道建议题已加入首批，请勿重复添加。');
+  if(typeof source!=='string'||!source.trim())throw Error('无法确认建议来源。');
+  if(usedSources().has(source.trim()))throw Error('此建议已采用或已归档，请勿重复添加。');
+}
+const titleKey=t=>t.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]+/gu,'');
+function checkTitles(items){
+  const titles=new Set([...(bank.confirmed||[]),...allQuestions()].map(x=>titleKey(x.title)));
+  for(const q of items){
+    const key=titleKey(q.title);
+    if(!key||titles.has(key))throw Error('问题与已有题目重复或缺少标题，请重新拟题。');
+    titles.add(key);
+  }
+}
+const within=(text,limit)=>typeof text==='string'&&text.trim().length>0&&[...text].length<=limit;
+function cleanQuestion(q){
+  if(!within(q?.title,120)||!within(q.category,32)||!within(q.context,400)||!within(q.reason,240)||
+    !['A','B','C'].includes(q.recommend)||!Array.isArray(q.options)||q.options.length!==3||
+    !q.options.every(x=>Array.isArray(x)&&x.length===2&&within(x[0],80)&&within(x[1],180))||
+    new Set(q.options.map(x=>titleKey(x[0]))).size!==3)throw Error('题目缺少有效的背景、三组不同选项或推荐理由，请重新拟题。');
+  return {title:q.title.trim(),category:q.category.trim(),context:q.context.trim(),reason:q.reason.trim(),recommend:q.recommend,
+    options:q.options.map(([name,note])=>[name.trim(),note.trim()])};
+}
+async function approve(board,change,message){
   wait=true;app.inert=true;$('#busy').hidden=false;
   try{
     if(!await flush()||blocked)throw Error('已有更改未同步，请先处理保存冲突。');
-    const q={id:'Q'+(b.extra.length+1),category:'虾滑建议',title,context,source,options:options.map(t=>[t,''])};
-    b.extra.push(q);
-    await enqueue('添加虾滑建议题');
+    if(board!==b)throw Error('项目已更新，请重新打开建议。');
+    const added=change();
+    await enqueue(message);
     if(blocked)throw Error('建议题尚未同步，已保留本页内容，请在工作台重试保存。');
-    draw();return q;
+    stage=latest();filter='all';goQuestion(added.questions?0:list().length-1);
+    return added;
   }finally{wait=false;app.inert=false;$('#busy').hidden=true}
 }
-function layout(content){const n=list(1).length-count(list(1))+list(2).length-count(list(2));
+async function addQuestion(board,{title,options,context='',source}){
+  checkApproval(board,source);
+  if(!within(title,150)||typeof context!=='string'||context.length>800||!Array.isArray(options)||options.length<2||options.length>5||
+     !options.every(t=>within(t,220))||new Set(options.map(titleKey)).size!==options.length)throw Error('建议题格式无效，请检查题目和选项。');
+  checkTitles([{title}]);
+  const q={category:'虾滑建议',title:title.trim(),context,source:source.trim(),options:options.map(t=>[t.trim(),''])};
+  return approve(board,()=>appendQuestion(q),'添加虾滑建议题');
+}
+async function addRound(board,previous,{source,questions,basis}){
+  checkApproval(board,source);
+  if(previous!==latest()||previous<2||!allDone())throw Error('请先完成当前所有评审，再请求新一轮。');
+  if(typeof basis!=='string'||!/^[a-f0-9]{64}$/.test(basis)||!Array.isArray(questions)||questions.length<2||questions.length>6)throw Error('题组依据或题量不符合要求，请重新拟题。');
+  const items=questions.map(cleanQuestion);
+  checkTitles(items);
+  const n=previous+1;
+  const group={source:source.trim(),basis,questions:items.map((q,i)=>({...q,id:nextId(n,i)}))};
+  return approve(board,()=>{(b.rounds??=[]).push(group);return group},'加入第 '+n+' 轮评审');
+}
+function layout(content){const n=allQuestions().filter(q=>!complete(q)).length;
   app.innerHTML=`<div class="frame"><aside>${brand}<label class="project">${icon('box')}<select id="project" aria-label="切换项目">${projects.map(x=>opt(x.id,x.name+(x.issue?'（待重试）':''),p.id)).join('')}</select>${icon('down')}</label>
   <nav>${Object.entries(nav).map(([id,title],i)=>([0,3,8].includes(i)?`<small>${i===0?'评审空间':i===3?'项目资料':'管理'}</small>`:'')+btn('go',icon(id)+title+(id==='review'&&n?`<em>${n}</em>`:''),view===id?'active':'',id)).join('')}</nav>
   <div class="aside-bottom"><div class="branch">${icon('flow')}<span>${api.demo?'本机示例':'develop'}<small>${h(api.repo)}</small></span></div>${btn('logout',icon('exit')+(api.demo?'退出示例':'断开连接'),'plain')}</div></aside>
   <button class="scrim" data-a="menu" aria-label="关闭导航"></button><div class="desk"><header>${btn('menu',icon('menu'),'plain menubtn','','aria-label="导航菜单"')}<span class="crumb">${h(p.name)} <b>/</b> ${nav[view]}</span><div class="row tools">${btn('refresh',icon('sync')+`<span id="sync">${blocked?'未同步':api.demo?'本机示例':'已同步'}</span>`,'plain','','title="重新同步项目"')}${btn('account',h(p.name.slice(0,1)),'avatar','','aria-label="项目设置"')}</div></header><main class="work">${content}</main></div></div>`;
   document.title=nav[view]+' · '+p.name+' · 叠稿';
-  const board=b;
-  assistantPanel({api,project:p,bank,board,view,question:view==='review'?list()[pos]:null,doc,flush,toast,addQuestion:input=>addQuestion(board,input)});
+  const board=b,previous=latest();
+  assistantPanel({api,project:p,bank,board,view,question:view==='review'&&$('#question')?list()[pos]:null,doc,flush,toast,
+    latest:previous,ready:allDone(),decisions:logItems(),usedSources:usedSources(),
+    addQuestion:input=>addQuestion(board,input),addRound:input=>addRound(board,previous,input)});
 }
 function heading(title,desc='',action=''){return `<div class="heading row split"><div><h1>${h(title)}</h1>${desc?`<p>${h(desc)}</p>`:''}</div>${action}</div>`}
 const tag=(text,c='')=>`<span class="tag ${c}">${h(text)}</span>`;
 function progress(qs){const done=count(qs);return `<div class="row split"><b>${done} / ${qs.length} 已确认</b><span class="muted">${qs.filter(q=>answer(q).state==='hold').length} 搁置</span></div><progress value="${done}" max="${qs.length||1}"></progress>`}
 function empty(title,text){return `<div class="empty card"><div class="bigicon">${icon(view)}</div><h3>${h(title)}</h3><p>${h(text)}</p></div>`}
-function home(){const qs=list(1), pending=b.tasks.filter(t=>!t.done), idx=qs.findIndex(q=>!complete(q)),next=qs[idx];
+const stageLabel=n=>n===1?'首轮':n===2?'进阶轮':`第 ${n} 轮`;
+function finish(n){
+  if(!roundDone(n))return '';
+  const end=latest(),done=allDone(),target=resumeStage(),first=end===1;
+  if(!done||n!==end)return `<section class="card finish"><b>${stageLabel(n)}已确认</b>${btn('go',`${done?'查看':'继续'}${stageLabel(target)} ${icon('right')}`,'','review')}</section>`;
+  const paired=api instanceof Git&&api.repo.toLowerCase()==='1508291200/inspiration';
+  const unavailable=paired?'':'disabled title="请先连接已配对的正式项目"';
+  const next=first?btn('generate','生成进阶题 '+icon('right'),'primary','2'):btn('nextRound','生成下一轮问题 '+icon('right'),'primary','',unavailable);
+  const description=first?'可按当前答案生成预设进阶题，也可以直接安排开发。':'可以继续细化设计，也可以按现有决策提出开发任务。';
+  return `<section class="card finish"><div><h3>${stageLabel(n)}已全部确认</h3><p>${paired?description:'连接已配对的正式项目后，可请虾滑拟题或创建开发任务。'}</p></div><div class="row finish-actions">${next}${btn('develop',icon('tasks')+' 发起开发任务','', '',unavailable)}</div></section>`;
+}
+function home(){const n=resumeStage(),qs=list(n),pending=b.tasks.filter(t=>!t.done),next=roundDone(n)?null:qs[nextOpen(0,n)];
   return `${heading(p.name,api.demo?'示例项目 · 只在本机保存':p.id+'  /  develop',btn('account',icon('box')+' 项目设置'))}${discoveryNotice()}
-  <section class="hero"><div><div class="eyebrow">DESIGN REVIEW &nbsp; / &nbsp; 01</div><h2>${h(bank.title||'项目评审')}</h2><p>${next?'下一题 · '+h(next.title):qs.length?'本批评审已完成，查看决策或进入下一批。':'创建第一道评审题，记录设计取舍。'}</p>${qs.length?progress(qs):''}${btn('go',(next?'继续评审':qs.length?'查看评审':'建立题单')+icon('right'),'primary','review')}</div><img src="art.svg" alt=""></section>
+  <section class="hero"><div><div class="eyebrow">DESIGN REVIEW &nbsp; / &nbsp; 第 ${n} 轮</div><h2>${h(bank.title||'项目评审')}</h2><p>${next?'下一题 · '+h(next.title):qs.length?'所有轮次均已确认。':'创建第一道评审题，记录设计取舍。'}</p>${qs.length?`${latest()>1?'<small>全部轮次</small>':''}${progress(allQuestions())}`:''}${btn('go',(next?'继续评审':qs.length?'查看评审':'建立题单')+icon('right'),'primary','review')}</div><img src="art.svg" alt=""></section>${finish(n)}
   <div class="stats">${[['log','已确认决策',decided().length+(bank.confirmed||[]).length],['docs','策划文档',p.docs.length],['tasks','待办任务',pending.length],['ideas','灵感记录',b.ideas.length]].map(([id,title,n])=>btn('go',`<i>${icon(id)}</i><span>${title}<strong>${n}</strong></span>${icon('right')}`,'card stat',id)).join('')}</div>
   <div class="twocol"><section class="card pad"><div class="row split"><h3>最近决策</h3>${btn('go','全部记录 '+icon('right'),'link','log')}</div>${logItems().slice(0,4).map(x=>`<div class="line"><b>${h(x.title)}</b><p>${h(x.text)}</p></div>`).join('')||'<p>确认评审后，决定会显示在这里。</p>'}</section><section class="card pad"><div class="row split"><h3>待办任务</h3>${btn('go','管理任务 '+icon('right'),'link','tasks')}</div>${pending.slice(0,4).map(t=>`<div class="line">${h(t.text)}</div>`).join('')||'<p>没有未完成的任务。</p>'}<div class="line"><h3>快速记录</h3><p>先保存想法，稍后再整理。</p>${btn('go',icon('ideas')+' 打开灵感收集','','ideas')}</div></section></div>`;
 }
 const filterMatch=q=>filter==='all'||(filter==='open'?!complete(q)&&answer(q).state!=='hold':filter==='hold'?answer(q).state==='hold':filter==='done'?complete(q):filter==='cat:'+q.category);
 function review(){const qs=list(),q=qs[pos],a=q?answer(q):{};
-  const tabs=`<div class="row">${btn('stage','首批',stage===1?'sel':'','1')}${b.round2?.length?btn('stage','进阶',stage===2?'sel':'','2'):''}${!b.round2?.length?btn('ask',icon('plus')+' 添加问题'):''}</div>`;
-  const top=heading(stage===1?bank.title||'设计评审':'进阶评审',stage===1?'逐题确认，随时搁置或回看。全部确认后再生成进阶题。':'根据首批已确认的方案生成。',tabs);
+  const tabs=`<nav class="round-tabs" aria-label="评审轮次">${stages().map(n=>btn('stage',stageLabel(n)+`<small>${count(list(n))}/${list(n).length}</small>`,stage===n?'sel':'',n,stage===n?'aria-current="step"':'')).join('')}</nav>`;
+  const desc=stage===1?'逐题确认，随时搁置或回看。':stage===2?'根据首轮确认结果生成。':'由虾滑根据已确认的决策拟题，经你批准后加入。';
+  const action=stage===latest()?btn('ask',icon('plus')+' 添加问题'):'';
+  const top=heading(stage===1?bank.title||'设计评审':stage===2?'进阶评审':stageLabel(stage)+'评审',desc,action)+tabs+finish(stage);
   if(!q)return top+empty('暂无评审题','使用「添加问题」创建选择题，或把想讨论的问题留作开放题。');
   const categories=Array.from(new Set(qs.map(x=>x.category)));
   const listPanel=`<section class="card queue"><div class="qhead">${progress(qs)}<select aria-label="筛选题目" id="filter">${[['all','全部问题'],['open','待评审'],['hold','已搁置'],['done','已确认'],...categories.map(c=>['cat:'+c,c])].map(([k,t])=>opt(k,t,filter)).join('')}</select></div><div class="queueInner">${qs.map((x,i)=>!filterMatch(x)?'':btn('jump',`<small>${h(x.id)}</small><span>${h(x.title)}</span><i class="${complete(x)?'done':answer(x).state==='hold'?'hold':''}">${complete(x)?icon('ok'):answer(x).state==='hold'?'Ⅱ':answer(x).state==='draft'?'·':''}</i>`,pos===i?'current':'',i)).join('')||'<p>没有匹配的问题。</p>'}</div></section>`;
@@ -178,7 +264,7 @@ function review(){const qs=list(),q=qs[pos],a=q?answer(q):{};
   return top+`<div class="review">${listPanel}<section class="card paper" id="question"><div class="row split"><div class="row">${tag(q.category)}<small>第 ${pos+1} / ${qs.length} 题</small></div>${tag(complete(q)?'已确认':a.state==='hold'?'已搁置':a.state==='draft'?'草稿':'待评审',complete(q)?'green':'grey')}</div><h2>${h(q.title)}</h2><p>${h(q.context)}</p><div id="options">${options}</div>${q.reason?`<div class="why"><b>推荐 ${h(q.recommend)}</b> &nbsp; ${h(q.reason)}</div>`:''}
   <label>评审意见 <small>选择自定义方案时必填</small><textarea id="note" rows="3" maxlength="3500" placeholder="补充理由、限制条件或你的方案…">${h(a.note||'')}</textarea></label>
   <div class="row split actions">${btn('prev','上一题','plain','',pos?'':'disabled')}<div class="row">${btn('hold','暂时搁置')}${btn('confirm','确认并继续 '+icon('right'),'primary')}</div></div>
-  <small id="draftinfo">${complete(q)?'修改已确认的方案后，请重新确认。':'未确认的选择会保存为草稿。'}</small></section></div>${allDone()&&stage===1?`<section class="card pad row split finish"><div><h3>首批已全部确认</h3><p>同步到决策记录后，可更新策划文档。进阶题按答案和预设规则生成。</p></div>${btn(b.round2?.length?'stage':'generate',b.round2?.length?'查看进阶题':'生成进阶题','primary','2')}</section>`:''}`;
+  <small id="draftinfo">${complete(q)?'修改已确认的方案后，请重新确认。':'未确认的选择会保存为草稿。'}</small></section></div>`;
 }
 function logItems(){return [...decided().sort((x,y)=>String(answer(y).at).localeCompare(String(answer(x).at))).map(q=>({id:q.id,title:q.title,text:chosen(q)+(answer(q).note?' · '+answer(q).note:''),at:answer(q).at})),...(bank.confirmed||[])]}
 function records(){const xs=logItems();return heading('决策记录','基线为既定规则；新增决定可回到评审页修改。',xs.length?`<div class="row">${btn('export','导出 Markdown')}${btn('publish','写入文档…','primary')}</div>`:'')+(xs.length?`<section class="card pad">${xs.map(x=>`<article class="decision row">${tag(x.id)}<div><b>${h(x.title)}</b><p>${h(x.text)}</p><small>${date(x.at)||'项目基线'}</small></div>${x.at?btn('revise','修改','link',x.id):''}</article>`).join('')}</section>`:empty('暂无决策','评审完成后可在这里回看。'))}
@@ -205,27 +291,39 @@ function draw(){
     if(!memo.has(file))memo.set(file,api.get(p.id,file).then(x=>x.text));
     memo.get(file).then(s=>img.src=s).catch(()=>img.alt='参考图未加载');
   }
-  $('.current')?.scrollIntoView({block:'nearest'});
+  $('.round-tabs .sel')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  $('.current')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 async function go(dest){
   if(dest==='docs'&&!doc&&p.docs.length){const file=p.docs[0];doc={file,...await api.get(p.id,file)}}
   if(dest==='history')historyRows=await api.history(p.id,historyFile);
   view=dest;draw();window.scrollTo(0,0);
 }
-function goQuestion(i){pos=Number(i);view='review';draw();$('#question')?.scrollIntoView({block:'start'});}
+function goQuestion(i){pos=Number(i);view='review';draw();($('.finish')||$('#question'))?.scrollIntoView({block:'start'});}
 function vote(){return {choice:$('input[name="vote"]:checked')?.value||'',note:$('#note').value.trim(),at:now()}}
+function archiveAfter(n){
+  const at=now();
+  for(let later=n+1;later<=latest();later++){
+    const questions=list(later),group=b.rounds?.[later-3];
+    (b.archives??=[]).push({...group,at,stage:later,questions,answers:questions.map(q=>answer(q))});
+    for(const q of questions)delete b.answers[q.id];
+  }
+  if(n===1)b.round2=[];
+  b.rounds?.splice(Math.max(0,n-2));
+}
 async function changeReview(action){
   const q=list()[pos],v=vote(),old=answer(q);
   if(action==='confirm'&&(!v.choice||(v.choice==='X'&&!v.note)))return toast('请选择一个方案，或填写自定义意见。');
   const state=action==='hold'?'hold':'done';
-  if(stage===1&&b.round2?.length&&(old.choice!==v.choice||old.note!==v.note||state!=='done')){
-    if(!confirm('首批结论发生改变，需要重新生成进阶题。旧进阶记录将存档，是否继续？'))return;
-    (b.archives??=[]).push({at:now(),questions:b.round2,answers:b.round2.map(x=>answer(x))});
-    for(const x of b.round2)delete b.answers[x.id];b.round2=[];
+  const changed=old.choice!==v.choice||(old.note||'').trim()!==v.note||old.state!==state;
+  if(stage<latest()&&changed){
+    if(!confirm(`修改${stageLabel(stage)}的结论后，后续 ${latest()-stage} 轮题目与答案将归档，不再作为当前决策。确认继续？`))return;
+    archiveAfter(stage);
   }
-  unsentEdit=false;b.answers[q.id]={...v,state};await enqueue((state==='done'?'确认评审 ':'暂时搁置 ')+q.id);
+  unsentEdit=false;
+  if(changed){b.answers[q.id]={...v,state};await enqueue((state==='done'?'确认评审 ':'暂时搁置 ')+q.id)}
   if(blocked)return;
-  filter='all';const qs=list();if(count(qs)===qs.length){draw();$('.finish')?.scrollIntoView({block:'nearest'});toast('本批已全部确认。');return}
+  filter='all';if(roundDone(stage)){draw();$('.finish')?.scrollIntoView({block:'nearest'});toast('本轮已全部确认。');return}
   goQuestion(nextOpen(pos+1));
 }
 async function writeDoc(){
@@ -249,6 +347,7 @@ async function syncAction(action,val){
   if(action==='doccopy')return download(doc.file,doc.draft);
   if(action==='retry'){blocked=null;modal.close();await enqueue('重试工作台同步');if(!blocked)draw();return}
   if(action==='reload'){if(confirm('放弃当前未同步的更改并读取远端？建议先下载副本。')){await openProject(p);modal.close()}return}
+  if(unsentEdit&&['nextRound','develop','generate','ask','createAsk'].includes(action))return toast('请先确认当前题的修改，再继续。');
   if(unsentEdit&&['go','project','logout','stage','jump','prev','filter','refresh'].includes(action)&&!confirm('离开将放弃本次修改，保留原评审记录。是否离开？')){if($('#project'))$('#project').value=p.id;if($('#filter'))$('#filter').value=filter;return}
   if((action==='confirm'||action==='hold')&&draft&&!blocked){
     clearTimeout(draftTimer);await writeQueue;
@@ -277,20 +376,27 @@ async function syncAction(action,val){
     }
     case 'project':await openProject(projects.find(x=>x.id===val));break;
     case 'refresh':if(api.demo)api=new Demo();await openProject(p,view);toast('已读取最新版本');break;
-    case 'go':if(val==='review'){stage=1;filter='all';pos=nextOpen(0)}if(val==='history')historyFile=BOARD;await go(val);break;
+    case 'go':if(val==='review')resumeReview();if(val==='history')historyFile=BOARD;await go(val);break;
     case 'jump':goQuestion(val);break;
     case 'filter':filter=val;{const found=list().findIndex(filterMatch);if(found>=0)pos=found;draw()}break;
-    case 'stage':stage=Number(val);filter='all';goQuestion(nextOpen(0));break;
+    case 'stage':if(stages().includes(Number(val))){stage=Number(val);filter='all';pos=nextOpen(0);draw()}break;
     case 'prev':filter='all';goQuestion(Math.max(0,pos-1));break;
     case 'hold':case 'confirm':await changeReview(action);break;
     case 'generate':if(!allDone()||b.round2?.length)break;b.round2=followups();await enqueue('根据已确认的首批方案生成进阶评审');if(!blocked){stage=2;filter='all';goQuestion(0)}break;
-    case 'ask':popup('添加评审问题',`<label>问题<input id="askTitle" maxlength="150"></label><label>背景或分类<input id="askCtx" maxlength="200"></label><label>可选方案，每行一个（留空为开放题）<textarea id="askOpts" rows="4" maxlength="1000"></textarea></label>${btn('createAsk','加入首批','primary')}`);break;
+    case 'nextRound':case 'develop':
+      if(!allDone()||action==='nextRound'&&latest()<2)return toast('请先完成当前轮次。');
+      await openAction(action==='nextRound'?'round':'task');break;
+    case 'ask':popup('添加评审问题',`<label>问题<input id="askTitle" maxlength="150"></label><label>背景或分类<input id="askCtx" maxlength="200"></label><label>可选方案，每行一个（留空为开放题）<textarea id="askOpts" rows="4" maxlength="1000"></textarea></label>${btn('createAsk','加入'+stageLabel(latest()),'primary')}`);break;
     case 'createAsk':{
       const title=$('#askTitle').value.trim(),os=$('#askOpts').value.split('\n').map(x=>x.trim()).filter(Boolean);
       if(!title||os.length>20)return toast('请输入问题，选项最多 20 个。');
-      b.extra.push({id:'Q'+(b.extra.length+1),category:'自拟题',title,context:$('#askCtx').value,options:os.map(s=>[s,''])});modal.close();stage=1;filter='all';await enqueue('添加评审题');goQuestion(list().length-1);break;
+      checkTitles([{title}]);appendQuestion({category:'自拟题',title,context:$('#askCtx').value,options:os.map(s=>[s,''])});modal.close();stage=latest();filter='all';await enqueue('添加评审题');if(!blocked)goQuestion(list().length-1);break;
     }
-    case 'revise':stage=list(1).some(q=>q.id===val)?1:2;filter='all';goQuestion(list().findIndex(q=>q.id===val));break;
+    case 'revise':{
+      const n=stages().find(i=>list(i).some(q=>q.id===val));
+      if(!n)return toast('找不到当前决策对应的问题。');
+      stage=n;filter='all';goQuestion(list().findIndex(q=>q.id===val));break;
+    }
     case 'export':download('决策记录.md',manifest());break;
     case 'publish':popup('将决策写入文档',`<p>只更新工作台的决策附录，不替换原正文。预览差异后再确认保存。</p><select id="target">${[...new Set([...p.docs.filter(writable),'策划决策记录.md'])].map(x=>opt(x,x,bank.document)).join('')}</select>${btn('append','预览差异','primary wide')}`);break;
     case 'append':{

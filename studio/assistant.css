@@ -2,7 +2,16 @@
 #xhOpen::before {content:'';width:9px;height:9px;background:currentColor;transform:rotate(45deg);border-radius:3px}
 body:has(#xhSide:not([hidden])) #notice{bottom:auto;top:6px}
 #xhSide .xh-bottom>small{display:block;font-size:11px;margin:5px 0}
-#xhSide:not([hidden]) {position:fixed;inset:0 0 0 auto;width:min(450px,100%);height:100dvh;background:#fff;z-index:12;box-shadow:-12px 0 54px #1b205828;display:grid;grid-template-rows:auto minmax(0,1fr) auto;border-left:1px solid var(--line)}
+#xhSide:not([hidden]) {position:fixed;inset:0 0 0 auto;width:min(490px,100%);height:100dvh;background:#fff;z-index:12;box-shadow:-12px 0 54px #1b205828;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;border-left:1px solid var(--line);overflow-wrap:anywhere}
+.xh-tabs{display:flex;padding:6px 12px;gap:7px;border-bottom:1px solid var(--line)}.xh-tabs button{flex:1;border:none;font-size:13px}
+#xhSide:not(.desk-open) #xhTalk,.desk-open #xhDesk{background:var(--soft);color:var(--violet)}
+.desk-open :is(#xhMessages,.xh-bottom,#xhRefresh),#xhSide [hidden]{display:none!important}
+#deskPanel{grid-row:3/-1;overflow:auto;overscroll-behavior:contain;padding:16px 18px;font-size:14px}
+#deskPanel .row{flex-wrap:wrap;gap:6px;margin-bottom:12px}#deskPanel button{font-size:13px;padding:9px 10px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#deskPanel article{border-top:1px solid var(--line);padding:13px 0}#deskPanel small{display:block;line-height:1.6;margin-top:6px}
+#deskPanel pre{white-space:pre-wrap;max-height:30vh;overflow:auto}#deskPanel .wide{margin:12px 0;width:100%}#deskStatus{color:var(--violet)}
+#taskComposer{margin-top:12px;background:var(--bg);padding:14px;border-radius:14px}.taskNotes{display:flex;gap:7px;align-items:center}
+#xhSide details{margin:8px 0}#xhSide summary{cursor:pointer;line-height:1.55;color:var(--violet)}.xh-card li{margin-top:6px}
 .xh-top {padding:14px 18px;display:flex;align-items:center;border-bottom:1px solid var(--line)}
 .xh-top div {flex:1;min-width:0}.xh-top b {font-size:19px;color:var(--violet)}
 .xh-top small,#xhMessages small {display:block;font-size:12px}.xh-empty {padding:20px 2px;text-align:left}
